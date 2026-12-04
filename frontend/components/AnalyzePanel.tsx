@@ -10,6 +10,23 @@ interface AnalyzePanelProps {
   onUnauthorized: () => void;
 }
 
+function detectionTone(label: string): string {
+  const text = label.toLowerCase();
+  if (text.includes("low confidence")) {
+    return "border-amber-500/40 bg-amber-500/10 text-amber-300";
+  }
+  if (text.includes("without") || text.includes("no ")) {
+    return "border-rose-500/40 bg-rose-500/10 text-rose-300";
+  }
+  return "border-emerald-500/40 bg-emerald-500/10 text-emerald-300";
+}
+
+function workerTone(status: string): string {
+  if (status.startsWith("VIOLATION")) return "text-rose-400";
+  if (status.startsWith("REVIEW")) return "text-amber-400";
+  return "text-emerald-400";
+}
+
 export default function AnalyzePanel({
   onAnalysisComplete,
   onUnauthorized,
@@ -160,6 +177,18 @@ export default function AnalyzePanel({
           </div>
         ) : (
           <div className="space-y-4">
+            {result.annotated_image && (
+              <div className="relative h-80 w-full overflow-hidden rounded-xl border border-slate-800 bg-slate-950">
+                <Image
+                  src={result.annotated_image}
+                  alt="Inspection result with detection boxes"
+                  fill
+                  unoptimized
+                  className="object-contain"
+                />
+              </div>
+            )}
+
             <div className="flex flex-wrap gap-2">
               {result.detections.length === 0 ? (
                 <span className="rounded-full border border-slate-700 bg-slate-800 px-3 py-1 text-xs text-slate-300">
@@ -169,11 +198,7 @@ export default function AnalyzePanel({
                 result.detections.map((d, idx) => (
                   <span
                     key={`${d.object}-${idx}`}
-                    className={`rounded-full border px-3 py-1 text-xs font-medium ${d.object.toLowerCase().includes("without") ||
-                        d.object.toLowerCase().includes("no ")
-                        ? "border-rose-500/40 bg-rose-500/10 text-rose-300"
-                        : "border-emerald-500/40 bg-emerald-500/10 text-emerald-300"
-                      }`}
+                    className={`rounded-full border px-3 py-1 text-xs font-medium ${detectionTone(d.object)}`}
                   >
                     {d.object} ({d.confidence}%)
                   </span>
@@ -197,10 +222,7 @@ export default function AnalyzePanel({
                       </span>
                     </div>
                     <p
-                      className={`mt-1 font-medium ${w.status.startsWith("VIOLATION")
-                          ? "text-rose-400"
-                          : "text-emerald-400"
-                        }`}
+                      className={`mt-1 font-medium ${workerTone(w.status)}`}
                     >
                       {w.status}
                     </p>
@@ -212,7 +234,11 @@ export default function AnalyzePanel({
             {result.incident_ids.length > 0 && (
               <div className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
                 Logged Incident ID(s): {result.incident_ids.join(", ")} (queued
-                for supervisor review & alerts)
+                for supervisor review
+                {result.workers.some((w) => w.status.startsWith("VIOLATION"))
+                  ? " & alerts"
+                  : "; no alert sent for low-confidence detections"}
+                )
               </div>
             )}
 

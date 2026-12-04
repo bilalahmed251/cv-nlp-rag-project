@@ -1,4 +1,5 @@
 """Automated pytest suite for JWT auth, tenant isolation, alerts, reports, RAG upload, and stream monitoring."""
+import base64
 import io
 import os
 import sys
@@ -394,3 +395,85 @@ def test_camera_stream_crud_and_video_monitor(isolated_env):
         == 200
     )
     assert client.delete(f"/api/automation/streams/{stream_id}", headers=headers_a).status_code == 200
+
+
+class ReviewCVEngine:
+    """Stub returning one weak (REVIEW tier) no-helmet worker."""
+
+    def analyze_image_local(self, image_path, safe_zones=None, blur_faces=False):
+        frame = np.zeros((64, 64, 3), dtype=np.uint8)
+        detections = [
+            {"object": "Possible Worker WITHOUT Helmet (low confidence)", "confidence": 31.0}
+        ]
+        workers = [
+            {
+                "worker_id": "NH1",
+                "status": "REVIEW: Possible missing helmet (low confidence)",
+                "equipment_confidence": 31.0,
+                "box": [10, 10, 40, 40],
+                "zone": "DANGER_ZONE",
+            }
+        ]
+        return detections, workers, frame
+
+
+def _tiny_png() -> bytes:
+    _, buf = cv2.imencode(".png", np.zeros((32, 32, 3), dtype=np.uint8))
+    return buf.tobytes()
+
+
+def test_analyze_returns_annotated_image(isolated_env):
+    client = isolated_env["client"]
+    res = client.post(
+        "/api/analyze",
+        headers=_auth_header(isolated_env["token_a"]),
+        files={"file": ("site.png", io.BytesIO(_tiny_png()), "image/png")},
+    )
+    assert res.status_code == 200
+    uri = res.json()["annotated_image"]
+    assert uri.startswith("data:image/jpeg;base64,")
+    raw = base64.b64decode(uri.split(",", 1)[1])
+    decoded = cv2.imdecode(np.frombuffer(raw, dtype=np.uint8), cv2.IMREAD_COLOR)
+    assert decoded is not None
+    assert decoded.shape[:2] == (64, 64)
+
+
+def test_review_tier_is_queued_for_supervisor_but_sends_no_alert(isolated_env, monkeypatch):
+    client = isolated_env["client"]
+    headers_a = _auth_header(isolated_env["token_a"])
+    monkeypatch.setattr(api, "cv_engine", ReviewCVEngine())
+
+    sent_payloads = []
+
+    class DummyResponse:
+        status_code = 200
+        text = "ok"
+
+    def fake_post(url, json=None, timeout=5):
+        sent_payloads.append((url, json))
+        return DummyResponse()
+
+    monkeypatch.setattr(automation_alerts.requests, "post", fake_post)
+    client.put(
+        "/api/automation/alerts/settings",
+        headers=headers_a,
+        json={
+            "webhook_url": "https://hooks.example.test/alpha",
+            "alert_email": "",
+            "cooldown_seconds": 0,
+            "enabled": True,
+        },
+    )
+
+    res = client.post(
+        "/api/analyze",
+        headers=headers_a,
+        files={"file": ("site.png", io.BytesIO(_tiny_png()), "image/png")},
+    )
+    assert res.status_code == 200
+    assert len(res.json()["incident_ids"]) == 1
+
+    pending = client.get("/api/reviews/pending", headers=headers_a).json()
+    assert pending["total_pending"] == 1
+    assert pending["data"][0]["violation_type"].startswith("REVIEW")
+    assert sent_payloads == []  # weak detections wait in the queue, nobody is paged

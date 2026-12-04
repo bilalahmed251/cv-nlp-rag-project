@@ -3,11 +3,14 @@ load_dotenv()
 
 from fastapi import BackgroundTasks, Depends, FastAPI, File, Form, HTTPException, UploadFile, status
 from fastapi.middleware.cors import CORSMiddleware
+import base64
 import os
 import shutil
 import tempfile
 from pathlib import Path
+from typing import Optional
 
+import cv2
 import json
 from pydantic import BaseModel
 import auth
@@ -21,6 +24,26 @@ from rag_engine import RAGEngine
 
 ALLOWED = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 ALLOWED_POLICY_EXT = {".pdf", ".txt"}
+
+# Worker statuses that are logged to the supervisor review queue.
+# Only "VIOLATION" statuses also trigger webhook/email alerts; "REVIEW" (weak
+# detections) waits in the queue so low-confidence guesses do not page anyone.
+LOGGED_STATUS_PREFIXES = ("VIOLATION", "REVIEW")
+ALERT_STATUS_PREFIX = "VIOLATION"
+
+
+def frame_to_data_uri(frame_rgb, max_width: int = 1280, quality: int = 80) -> Optional[str]:
+    """Encode an annotated RGB frame as a JPEG data URI for the dashboard (None on failure)."""
+    if frame_rgb is None:
+        return None
+    height, width = frame_rgb.shape[:2]
+    if width > max_width:
+        scale = max_width / width
+        frame_rgb = cv2.resize(frame_rgb, (max_width, int(height * scale)))
+    ok, buf = cv2.imencode(".jpg", frame_rgb[..., ::-1], [int(cv2.IMWRITE_JPEG_QUALITY), quality])
+    if not ok:
+        return None
+    return "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
 
 cv_engine = None
 nlp_engine = None
@@ -189,7 +212,7 @@ def analyze(background_tasks: BackgroundTasks,
     report = nlp_engine.analyze_compliance(user_query, detections, policy_context)
     logged_violations = []
     for w in workers:
-        if w["status"].startswith("VIOLATION"):
+        if w["status"].startswith(LOGGED_STATUS_PREFIXES):
             inc_id = database.log_static_incident(
                 tenant_id=current_user["tenant_id"],
                 worker_id=w["worker_id"],
@@ -204,15 +227,17 @@ def analyze(background_tasks: BackgroundTasks,
                 }
             )
     incident_ids = [v["incident_id"] for v in logged_violations]
-    if logged_violations:
+    alert_items = [v for v in logged_violations if v["status"].startswith(ALERT_STATUS_PREFIX)]
+    if alert_items:
         background_tasks.add_task(
             automation_alerts.dispatch_batch_alerts,
             current_user["tenant_id"],
-            logged_violations,
+            alert_items,
             "api:/api/analyze",
         )
     return {"status": "success", "filename": file.filename, "detections": detections,
-            "workers": workers, "report": report, "incident_ids": incident_ids}
+            "workers": workers, "report": report, "incident_ids": incident_ids,
+            "annotated_image": frame_to_data_uri(frame)}
 
 @app.get("/api/reviews/pending")
 def get_pending_reviews(current_user: dict = Depends(auth.get_current_user)):
