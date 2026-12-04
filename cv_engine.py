@@ -281,7 +281,7 @@ class CVEngine:
         detections, _ = self._build_compliance_data(results)
         return detections
 
-    def analyze_live_frame(self, frame_bgr, conf_threshold=0.45):
+    def analyze_live_frame(self, frame_bgr, conf_threshold=0.45, safe_zones=None):
         """Track workers in one webcam frame and return an annotated frame plus PPE status."""
         results = self.model.track(
             frame_bgr,
@@ -291,7 +291,7 @@ class CVEngine:
             verbose=False,
         )
         annotated_frame = results[0].plot() if results else frame_bgr.copy()
-        _, workers = self._build_compliance_data(results)
+        _, workers = self._build_compliance_data(results, safe_zones=safe_zones)
 
         for worker in workers:
             x1, y1, _, _ = map(int, worker["box"])

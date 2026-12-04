@@ -147,7 +147,12 @@ with col1:
                                 hide_index=True,
                             )
                             for w in workers:
-                                database.process_worker_status(w["worker_id"], w["status"], annotated_frame)
+                                database.process_worker_status(
+                                    tenant_id=1,
+                                    worker_id=w["worker_id"],
+                                    status=w["status"],
+                                    frame_rgb=annotated_frame
+                                )
                             
                             database.cleanup_ghosts()
                                 
@@ -214,7 +219,7 @@ st.caption("Auto-generated logs of safety violations detected during video/webca
 if st.button("🔄 Refresh Logs"):
     pass
 
-logs_df = database.get_recent_logs()
+logs_df = database.get_recent_logs(tenant_id=1)
 if not logs_df.empty:
     st.dataframe(
         logs_df[['id', 'worker_id', 'violation_type', 'started_at', 'ended_at', 'duration_seconds', 'incident_state']], 
