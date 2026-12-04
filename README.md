@@ -1,98 +1,180 @@
-# 👷‍♂️ AI Visual Compliance System (CV-NLP RAG)
-
-![Python](https://img.shields.io/badge/python-3.9+-blue.svg)
-![YOLOv8](https://img.shields.io/badge/YOLO-v8-yellow.svg)
-![LangChain](https://img.shields.io/badge/LangChain-Integration-green.svg)
-![Gemini](https://img.shields.io/badge/AI-Google_Gemini-orange.svg)
-
 <div align="center">
-  <img src="docs/github_banner.png" alt="AI Visual Compliance System Banner" width="800"/>
+
+# AI Visual Compliance System
+
+**See a worksite. Check the company safety policy. Write a report an officer can review.**
+
+[![Python](https://img.shields.io/badge/Python-3.9+-3776AB?logo=python&logoColor=white)](https://www.python.org/)
+[![YOLOv8](https://img.shields.io/badge/YOLOv8-PPE%20detection-111111?logo=yolo&logoColor=white)](https://github.com/ultralytics/ultralytics)
+[![FastAPI](https://img.shields.io/badge/FastAPI-backend-009688?logo=fastapi&logoColor=white)](https://fastapi.tiangolo.com/)
+[![Next.js](https://img.shields.io/badge/Next.js-dashboard-000000?logo=nextdotjs&logoColor=white)](https://nextjs.org/)
+[![Gemini](https://img.shields.io/badge/Gemini-2.5%20Flash-8E75B2?logo=googlegemini&logoColor=white)](https://ai.google.dev/)
+
+<img src="docs/github_banner.png" alt="AI Visual Compliance System" width="100%"/>
+
+<br/>
+
+A photo or camera frame goes through a custom YOLOv8 model, a Chroma policy search, and Gemini. The Next.js console keeps each company's incidents, reviews, and alerts separate.
+
 </div>
 
-## 📖 Executive Summary
+<br/>
 
-The **AI Visual Compliance System** is an advanced, multi-modal pipeline designed to automate workplace safety monitoring. By integrating **Computer Vision (CV)** with **Retrieval-Augmented Generation (RAG)** and Large Language Models (LLMs), the system not only detects safety violations in real-time but also cross-references them against company-specific safety policies to generate structured, evidence-based compliance reports.
+## What it does
 
-## ✨ Key Features
+| | | |
+| :--- | :--- | :--- |
+| **Detect** | **Explain** | **Review** |
+| Hard hats and people on an uploaded image or a polled camera. Optional safe-zone polygons and face blur. | Retrieves the company's own PDF or TXT policy, then Gemini writes the compliance verdict. | Officers confirm a real violation or dismiss a false alarm. Logs never leave that tenant. |
+| **Sign in** | **Alert** | **Ask** |
+| JWT login and Argon2 passwords. One database, many companies. | Webhook or email when a violation is logged, plus a scheduled compliance report. | Ask a question against the detections and the policy text. |
 
-*   **Real-Time Violation Detection:** Utilizes a custom-trained YOLOv8 model to accurately detect Personal Protective Equipment (PPE) compliance (e.g., helmets).
-*   **Dynamic Policy Retrieval:** Implements a RAG pipeline (LangChain, FAISS) to search and retrieve exact regulatory text from internal company documents (PDFs, TXTs).
-*   **AI Safety Officer:** Leverages Google Gemini 1.5 Flash to synthesize visual data and retrieved policies, outputting logical and explainable compliance verdicts.
-*   **Interactive Dashboard:** A user-friendly Streamlit interface for uploading footage, managing policy documents, and visualizing real-time analysis.
+The product UI is `frontend/`. `app.py` is the older Streamlit screen and still uses the same three engines.
 
-## 🏗️ System Architecture
+## How a frame becomes a report
 
-The architecture is decoupled into three highly cohesive engines:
+```text
+camera or photo
+      │
+      ▼
+YOLOv8  ·  who is missing a helmet
+      │
+      ▼
+Chroma  ·  the matching policy lines
+      │
+      ▼
+Gemini  ·  the written verdict
+      │
+      ▼
+SQLite  ·  review queue, alerts, reports
+```
 
-1.  **The "Eyes" (CV Engine):** Processes video frames/images to extract structured metadata about detected objects and their spatial coordinates.
-2.  **The "Memory" (RAG Engine):** Converts domain-specific safety manuals into vector embeddings (HuggingFace) and performs semantic search to fetch relevant context.
-3.  **The "Brain" (NLP/LLM Engine):** Acts as the reasoning layer, taking the structured visual output and the retrieved policy context to generate a comprehensive human-readable report.
+| Piece | File | Job |
+| :--- | :--- | :--- |
+| Eyes | `cv_engine.py` | YOLOv8 detections, safe zones, face blur |
+| Memory | `rag_engine.py` | Chunk policies, embed with `all-MiniLM-L6-v2`, search Chroma |
+| Brain | `nlp_engine.py` | Gemini report from detections plus policy context |
+| API | `api.py` | Login, analysis, reviews, uploads, automations |
+| Records | `database.py` | Tenants, users, incidents, screenshots |
+| Console | `frontend/` | Analyze, review queue, policy RAG, automations |
 
-## 🛠️ Technology Stack
+## Stack
 
-| Component | Technology |
+| Layer | Choice |
 | :--- | :--- |
-| **Computer Vision** | YOLOv8 (Ultralytics), OpenCV |
-| **Generative AI** | Google Gemini (1.5 Flash API) |
-| **RAG Pipeline** | LangChain, HuggingFace (`all-MiniLM-L6-v2`) |
-| **Vector Database** | FAISS (In-memory) |
-| **Backend & UI** | Python, Streamlit |
+| Vision | Ultralytics YOLOv8, OpenCV |
+| Model | `gemini-2.5-flash`, fallback `gemini-2.5-flash-lite` |
+| Retrieval | LangChain, HuggingFace embeddings, Chroma |
+| API | FastAPI, JWT, Argon2 |
+| UI | Next.js, React, TypeScript |
+| Older UI | Streamlit (`app.py`) |
+| Storage | SQLite (`incidents.db`) |
 
-## 🚀 Installation & Setup
+## Run it
 
-### Prerequisites
-*   Python 3.9 or higher
-*   Git
+You need Python 3.9+, Node.js 20+, and `best.pt` in the project root. If the weights file is missing, the API falls back to the default YOLO model.
 
-### 1. Clone the Repository
+**1. Clone and install**
+
 ```bash
 git clone https://github.com/bilalahmed251/cv-nlp-rag-project.git
 cd cv-nlp-rag-project
+python -m venv .venv
 ```
 
-### 2. Install Dependencies
+Windows: `.venv\Scripts\activate`  
+macOS/Linux: `source .venv/bin/activate`
+
 ```bash
 pip install -r requirements.txt
+pip install fastapi uvicorn python-multipart pyjwt argon2-cffi pandas google-genai
 ```
 
-### 3. Environment Variables
-To enable the LLM features, you must provide a Google Gemini API Key.
-Create a `.env` file in the root directory:
+**2. Secrets**
+
+Create a gitignored `.env` in the project root.
+
 ```env
-GEMINI_API_KEY=your_api_key_here
+GEMINI_API_KEY=your_gemini_api_key
+JWT_SECRET=replace-with-a-random-string-at-least-32-characters
 ```
-*(Alternatively, you can input the key directly via the Streamlit UI).*
 
-### 4. Run the Application
+`JWT_SECRET` must be at least 32 characters. Optional: `GEMINI_MODEL`, `GEMINI_FALLBACK_MODEL`, `SMTP_HOST`, `SMTP_PORT`, `SMTP_USER`, `SMTP_PASSWORD`, `SMTP_FROM`, `REPORT_INTERVAL_HOURS`, `STREAM_POLL_SECONDS`, `STREAM_POLL_FRAMES`.
+
+**3. API, admin, dashboard**
+
 ```bash
-streamlit run app.py
+uvicorn api:app --reload --host 127.0.0.1 --port 8000
 ```
-Navigate to `http://localhost:8501` in your browser to access the system.
 
-## 🎯 Model Training & Evaluation
+Leave that running. In a second terminal:
 
-The custom PPE detection model (`best.pt`) was trained using Ultralytics YOLOv8.
+```bash
+python create_initial_admin.py
+cd frontend
+npm install
+npm run dev
+```
 
-* **Training Notebook:** Available at [`training/Project_Training.ipynb`](training/Project_Training.ipynb) for full reproducibility.
-* **Base Architecture:** YOLOv8 Nano (`yolov8n.pt`), 50 epochs, AdamW optimizer (`imgsz=640`).
-* **Fast Training Turnaround:** Full retraining takes only ~8 minutes on a standard Google Colab T4 GPU.
+Open [http://127.0.0.1:3000](http://127.0.0.1:3000) and sign in. The API only allows that origin. Another API host goes in `NEXT_PUBLIC_API_URL` (default `http://127.0.0.1:8000`).
 
-### 📊 Performance & Calibration
-* **Overall Metrics:** `mAP50: 0.85`, `Precision: 0.93`, `F1-Score: 0.82 at 0.444 confidence`.
-* **Known Limitation:** `NoHelmet recall 0.58-0.73, small test set.` (At standard confidence, Precision is 0.96 while Recall is ~0.58 with mAP50 of 0.73).
-* **Threshold Recommendation:** In production safety auditing, missing a violation (false negative) is costlier than a minor false alarm. Lowering the detection confidence threshold to `0.35 – 0.40` significantly improves `NoHelmet` recall.
-* **Future Optimization:** While deployment and core pipeline stability are prioritized first, future retraining iterations can scale to `yolov8s` or 100 epochs with augmented hard negative mining to drive `NoHelmet` recall above 0.85+.
+`create_initial_admin.py` runs once, while the users table is empty. Passwords need 12 characters. Later: `python reset_admin_password.py`.
 
-## 📜 Dataset Attribution (CC BY 4.0)
+The older screen is `streamlit run app.py` at [http://localhost:8501](http://localhost:8501). It does not use the dashboard login.
 
-This project utilizes the **Hard Hat Detection** dataset (`hard-hat-detection-4iltu`) hosted on [Roboflow Universe](https://universe.roboflow.com/melnikdm/hard-hat-detection-4iltu/dataset/10), originally created and shared by **melnikdm** under the **Creative Commons Attribution 4.0 International (CC BY 4.0)** license.
+## Dashboard
 
-## 🗺️ Roadmap (Upcoming Features)
+| Tab | Use it for |
+| :--- | :--- |
+| Analyze & Inspect | Upload an image, set a safe zone, blur faces, read the report |
+| Review Queue | Confirm or dismiss pending incidents |
+| Policy RAG | Upload a PDF or TXT manual and ask questions |
+| Automations | Alerts, compliance reports, camera streams |
 
-- [ ] Transition from FAISS to **ChromaDB** for persistent vector storage.
-- [ ] Migrate frontend to a robust **Next.js / React Dashboard**.
-- [ ] Implement robust **Automated Testing** (Pytest, Jest).
-- [ ] Containerize the application using **Docker** for seamless deployment.
+## API
 
----
+Every route except login needs `Authorization: Bearer <token>`.
+
+| | | |
+| :--- | :--- | :--- |
+| `POST /api/auth/login` | `POST /api/analyze` | `GET /api/logs` |
+| `GET /api/reviews/pending` | `POST /api/reviews/{id}` | `POST /api/ask-agent` |
+| `POST /api/policies/upload` | `GET/PUT /api/automation/alerts/settings` | `GET /api/automation/alerts/logs` |
+| `POST /api/automation/reports/generate` | `GET /api/automation/reports` | `GET/POST /api/automation/streams` |
+
+Stream pause is `POST /api/automation/streams/{id}/toggle`. Remove a stream with `DELETE /api/automation/streams/{id}`.
+
+## Tests
+
+```bash
+pip install pytest
+pytest tests/test_api_and_isolation.py
+```
+
+Those tests skip the model load and the background workers, and they check that one company cannot read another's incidents.
+
+## Model
+
+Trained in [`training/Project_Training.ipynb`](training/Project_Training.ipynb): YOLOv8 Nano, 50 epochs, AdamW, image size 640. A full retrain is about 8 minutes on a Colab T4.
+
+| mAP50 | Precision | F1 | Confidence |
+| :---: | :---: | :---: | :---: |
+| 0.85 | 0.93 | 0.82 | 0.444 |
+
+`NoHelmet` recall on the small test set is about 0.58–0.73. At the default confidence, precision is about 0.96 and recall about 0.58. A threshold around 0.35–0.40 catches more missing helmets. A later pass can move to `yolov8s` or 100 epochs if recall needs to clear 0.85.
+
+Training data is the Hard Hat Detection set (`hard-hat-detection-4iltu`) on [Roboflow Universe](https://universe.roboflow.com/melnikdm/hard-hat-detection-4iltu/dataset/10), by **melnikdm**, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+## Roadmap
+
+- [x] Chroma for saved policy vectors
+- [x] Next.js console
+- [x] Tenant login and API tests
+- [ ] Docker for the API and the dashboard
+- [ ] Move incidents and screenshots off the single SQLite file
+
+<div align="center">
+
 *Developed by **Bilal Ahmed***
+
+</div>

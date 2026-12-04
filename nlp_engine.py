@@ -99,18 +99,42 @@ You are an expert AI Construction Safety Officer. Analyze the following site sit
 
 ---
 ### STRICT RULES:
-- Use only the camera detections and the policy text. Do not assume heavy machinery or vehicles are present unless a detection says so.
+- Use only the camera detections and the policy text. Do not invent incident IDs, camera IDs, timestamps, frame counts, durations, or filenames unless explicitly provided in the input data (write `N/A` or `Single snapshot` if not provided). Do not assume heavy machinery or vehicles are present unless a detection says so.
 - Helmet violations ("Worker WITHOUT Helmet") in active zones decide the verdict. However, if a worker is flagged as Safe Zone Exempt or located within a designated Safe Rest Zone under Section 1.5, their temporary removal of PPE is fully permitted by policy and must be classified as COMPLIANT.
 - If every helmet detection is compliant and the only issue is a missing hi-vis vest with no machinery or vehicle detected, the verdict must be UNCERTAIN, with a note that Section 1.3 only applies near machinery or vehicles.
+- Detections or workers marked "(low confidence)" or "REVIEW" (for example "Possible Worker WITHOUT Helmet") are unverified. If one is present, the verdict must be UNCERTAIN (never COMPLIANT) unless a confident helmet violation already makes it VIOLATION DETECTED, and the first recommended action must be for the supervisor to check the snapshot. Never describe an unverified detection as confirmed, and never say that no helmet issue was indicated when one is listed.
 - Use only risk levels that Section 2.1 explicitly states. If the policy does not state one, write "Not specified in policy".
 
-### INSTRUCTIONS FOR YOUR REPORT:
-Please provide a clear, structured Safety Compliance Report in Markdown containing:
-1. **Compliance Verdict:** (COMPLIANT / VIOLATION DETECTED / UNCERTAIN)
-2. **Risk Level:** (LOW / MEDIUM / HIGH / CRITICAL)
-3. **Detailed Explanation:** Explain the finding by explicitly referencing the camera detections AND the retrieved policy.
-4. **Citations:** Provide the exact source file from the RAG context.
-5. **Recommended Actions:** What should the site supervisor or worker do immediately?
+### REQUIRED OUTPUT FORMAT (Markdown):
+Follow this exact clean report structure:
+
+# 🚨 Safety Incident Report
+
+| 🔴 STATUS | ⚠️ RISK | 🎯 CONFIDENCE | ⏱️ SOURCE |
+| :---: | :---: | :---: | :---: |
+| **<COMPLIANT / VIOLATION DETECTED / UNCERTAIN>** | **<LOW / MEDIUM / HIGH / CRITICAL / Not specified in policy>** | **<top relevant confidence %>** | **<Single snapshot or Video>** |
+
+---
+
+## 🔍 What was detected
+| Item | Result |
+| --- | --- |
+| Helmet | <✅ Worn / ❌ Missing / Not detected (include confidence %)> |
+| Hi-vis vest | <✅ Worn / ❌ Missing / Not detected (include confidence %)> |
+| Rest zone | <✅ Safe Zone Exemption / ❌ Active zone (or Not specified)> |
+
+## 📖 Policy basis
+> **<Section name>:** "<exact relevant quote or summary from retrieved RAG context>"
+
+*Source: <exact source filename(s) from RAG context>*
+
+## ✅ Recommended actions
+1. <Immediate supervisor verification step (Confirm or Dismiss).>
+2. <Concrete corrective action for the worker/site based on the policy.>
+3. <Any applicable penalty or follow-up note strictly grounded in the policy.>
+
+## ⚠️ Limitations
+Automated CV/RAG detection; lighting conditions, occlusion, or similar headgear may affect accuracy.
 """
         else:
             prompt = f"""
@@ -123,10 +147,24 @@ You are an expert AI Construction Safety Officer. The user is asking a general s
 {policy_context}
 
 ---
-### INSTRUCTIONS:
-Answer the user's question directly and professionally using ONLY the provided RAG Context. 
-Do not ask for camera detections. Just explain the safety rule, penalty, or procedure as requested.
-If the context doesn't contain the answer, politely state that it's not in the current safety policies.
+### REQUIRED OUTPUT FORMAT (Markdown):
+Answer directly and professionally using ONLY the provided RAG Context in this clean structure:
+
+# 📖 Safety Policy Guidance
+
+## Summary
+<Direct 1-3 sentence answer to the user's question.>
+
+## Policy Basis
+> **<Section / Rule>:** "<exact relevant rule, penalty, or procedure from the RAG context>"
+
+*Source: <exact source filename(s) from RAG context>*
+
+## Key Points
+- <Bullet point 1>
+- <Bullet point 2>
+
+If the context does not contain the answer, clearly state that it is not covered in the current safety policies.
 """
 
         print(f"[Info] Sending structured RAG prompt to Gemini LLM...")

@@ -2,6 +2,17 @@ import cv2
 from ultralytics import YOLO
 import os, base64, requests
 from pathlib import Path
+
+# Single-image inspection keeps weak detections instead of hiding them.
+# Detections from IMAGE_CONF_THRESHOLD up to REVIEW_CONF_CUTOFF are labelled
+# "(low confidence)"; a weak no-helmet detection becomes a REVIEW item for a
+# supervisor instead of silently disappearing. Tune both values on your own
+# test set (precision-recall curve) before quoting them to a customer.
+IMAGE_CONF_THRESHOLD = 0.25
+REVIEW_CONF_CUTOFF = 0.50
+LOW_CONFIDENCE_SUFFIX = " (low confidence)"
+
+
 class CVEngine:
     def __init__(self, model_name="best.pt"):
         path = Path(model_name)
@@ -57,10 +68,12 @@ class CVEngine:
             frame = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
         return detections, frame
 
-    def analyze_image_local(self, image_path, conf_threshold=0.4, safe_zones=None, blur_faces=False):
+    def analyze_image_local(self, image_path, conf_threshold=IMAGE_CONF_THRESHOLD, safe_zones=None, blur_faces=False):
         """
         Analyze a local image using the YOLO model.
         Supports Geofencing (Safe Zones) and PII Privacy (Face Blurring).
+        Detections below REVIEW_CONF_CUTOFF are kept but marked low confidence;
+        a weak no-helmet detection is returned as a "REVIEW:" worker.
         Returns detections, workers, and an annotated RGB image.
         """
         import numpy as np
@@ -68,11 +81,14 @@ class CVEngine:
         if frame is None:
             raise ValueError(f"Cannot read image: {image_path}")
         results = self.model.predict(frame, conf=conf_threshold, imgsz=640, verbose=False)
-        detections, workers = self._build_compliance_data(results, safe_zones=safe_zones)
+        detections, workers = self._build_compliance_data(
+            results, safe_zones=safe_zones, review_cutoff=REVIEW_CONF_CUTOFF
+        )
         rename = {"Jacket": "Hi-vis Vest Worn", "NoJacket": "NO Hi-vis Vest"}
         for d in detections:
             d["object"] = rename.get(d["object"], d["object"])
-            
+        self._mark_low_confidence(detections, REVIEW_CONF_CUTOFF)
+
         # Base annotated frame in BGR
         annotated_bgr = results[0].plot()
 
@@ -113,6 +129,28 @@ class CVEngine:
                 blurred = cv2.GaussianBlur(face_roi, (25, 25), 15)
                 frame[y1:face_y2, x1:x2] = blurred
         return frame
+
+    @staticmethod
+    def _mark_low_confidence(detections, review_cutoff):
+        """Append '(low confidence)' to detections below the review cutoff (in place)."""
+        if review_cutoff is None:
+            return detections
+        for d in detections:
+            if d.get("confidence") is not None and d["confidence"] < review_cutoff * 100:
+                if not d["object"].endswith(LOW_CONFIDENCE_SUFFIX):
+                    d["object"] += LOW_CONFIDENCE_SUFFIX
+        return detections
+
+    @staticmethod
+    def _helmet_missing_status(confidence, review_cutoff):
+        """VIOLATION for a confident no-helmet detection, REVIEW for a weak one.
+
+        review_cutoff=None keeps the old behaviour (every detection is a violation),
+        which the live-stream and video paths still use.
+        """
+        if review_cutoff is not None and confidence < review_cutoff:
+            return "REVIEW: Possible missing helmet (low confidence)"
+        return "VIOLATION: Helmet Missing"
 
     @staticmethod
     def _is_point_in_safe_zone(point, safe_zones):
@@ -156,9 +194,12 @@ class CVEngine:
         _, index, gear = min(candidates, key=lambda candidate: candidate[0])
         return index, gear
 
-    def _build_compliance_data(self, results, safe_zones=None):
+    def _build_compliance_data(self, results, safe_zones=None, review_cutoff=None):
         """
         Associate helmet detections with person boxes, evaluate geofenced zones, and compliance.
+
+        review_cutoff (0-1): no-helmet detections below it become "REVIEW:" instead of
+        "VIOLATION:". None keeps every no-helmet detection a violation (stream/video paths).
         """
         detections_list = []
         persons = []
@@ -225,7 +266,7 @@ class CVEngine:
                         })
                     else:
                         worker.update({
-                            "status": "VIOLATION: Helmet Missing",
+                            "status": self._helmet_missing_status(no_helmet["conf"], review_cutoff),
                             "equipment_confidence": round(no_helmet["conf"] * 100, 2),
                         })
                 elif helmet:
@@ -264,8 +305,13 @@ class CVEngine:
                     status = "COMPLIANT: Safe Zone Exemption"
                     detections_list.append({"object": "Worker WITHOUT Helmet (Safe Zone Exemption)", "confidence": round(nh["conf"] * 100, 2)})
                 else:
-                    status = "VIOLATION: Helmet Missing"
-                    detections_list.append({"object": "Worker WITHOUT Helmet", "confidence": round(nh["conf"] * 100, 2)})
+                    status = self._helmet_missing_status(nh["conf"], review_cutoff)
+                    label = (
+                        "Worker WITHOUT Helmet"
+                        if status.startswith("VIOLATION")
+                        else "Possible Worker WITHOUT Helmet"
+                    )
+                    detections_list.append({"object": label, "confidence": round(nh["conf"] * 100, 2)})
 
                 workers.append({
                     "worker_id": nh.get("track_id") or f"NH{idx}",
@@ -281,7 +327,7 @@ class CVEngine:
         detections, _ = self._build_compliance_data(results)
         return detections
 
-    def analyze_live_frame(self, frame_bgr, conf_threshold=0.45):
+    def analyze_live_frame(self, frame_bgr, conf_threshold=0.45, safe_zones=None):
         """Track workers in one webcam frame and return an annotated frame plus PPE status."""
         results = self.model.track(
             frame_bgr,
@@ -291,7 +337,7 @@ class CVEngine:
             verbose=False,
         )
         annotated_frame = results[0].plot() if results else frame_bgr.copy()
-        _, workers = self._build_compliance_data(results)
+        _, workers = self._build_compliance_data(results, safe_zones=safe_zones)
 
         for worker in workers:
             x1, y1, _, _ = map(int, worker["box"])

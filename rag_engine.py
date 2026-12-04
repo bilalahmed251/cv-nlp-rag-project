@@ -79,17 +79,50 @@ def build_chroma_index(chunks: List[Document], embeddings) -> Chroma:
     print("[Info] Chroma index build successful.")
     return vector_store
 
-def search_relevant_chunks(query: str, vector_store: Chroma, top_k: int = 4) -> List[Document]:
+def _infer_tenant_id_from_source(source_path: str) -> int:
+    """Infer tenant_id from a path segment like 'tenant_2', defaulting to 0 (global)."""
+    for part in os.path.normpath(source_path).split(os.sep):
+        if part.startswith("tenant_"):
+            suffix = part.split("_", 1)[1]
+            if suffix.isdigit():
+                return int(suffix)
+    return 0
+
+
+def _tag_documents_tenant(docs: List[Document], tenant_id: int = None) -> List[Document]:
+    """Attach tenant_id metadata to each document (0 = global shared policy)."""
+    for doc in docs:
+        if tenant_id is not None:
+            doc.metadata["tenant_id"] = int(tenant_id)
+        elif "tenant_id" not in doc.metadata:
+            doc.metadata["tenant_id"] = _infer_tenant_id_from_source(
+                doc.metadata.get("source", "")
+            )
+    return docs
+
+
+def search_relevant_chunks(
+    query: str,
+    vector_store: Chroma,
+    top_k: int = 4,
+    tenant_id: int = None,
+) -> List[Document]:
     """
     Searches the Chroma vector database for the top_k most relevant chunks matching the query.
+    When tenant_id is given, restricts results to global policies (tenant_id=0) and that tenant.
     """
     if not vector_store:
         print("[Error] Vector store is not initialized.")
         return []
 
     print(f"[Info] Searching vector DB for query: '{query}'")
-    results = vector_store.similarity_search(query, k=top_k)
-    return results
+    if tenant_id is not None:
+        return vector_store.similarity_search(
+            query,
+            k=top_k,
+            filter={"tenant_id": {"$in": [0, int(tenant_id)]}},
+        )
+    return vector_store.similarity_search(query, k=top_k)
 
 class RAGEngine:
     """
@@ -104,7 +137,7 @@ class RAGEngine:
     def initialize_engine(self):
         """Loads documents and builds Chroma index if it does not exist or if config changed."""
         version_file = "./chroma_data/version.txt"
-        current_version = "chunk_size=800,chunk_overlap=100,sep=\\n## "
+        current_version = "chunk_size=800,chunk_overlap=100,sep=\\n## ,tenant_aware=1"
         
         rebuild_needed = True
         if os.path.exists("./chroma_data"):
@@ -121,6 +154,7 @@ class RAGEngine:
                 
             docs = load_documents(self.policy_folder)
             if docs:
+                _tag_documents_tenant(docs)
                 chunks = split_into_chunks(docs)
                 self.vector_store = build_chroma_index(chunks, self.embeddings)
                 with open(version_file, "w") as f:
@@ -134,7 +168,7 @@ class RAGEngine:
                 embedding_function=self.embeddings
             )
 
-    def add_document(self, file_path: str):
+    def add_document(self, file_path: str, tenant_id: int = None):
         """Loads a single document, chunks it, and adds it to the Chroma index dynamically."""
         print(f"[Info] Dynamically adding document: {file_path}")
         docs = []
@@ -159,6 +193,7 @@ class RAGEngine:
         if not docs:
             return False
 
+        _tag_documents_tenant(docs, tenant_id=tenant_id if tenant_id is not None else 0)
         chunks = split_into_chunks(docs)
         if self.vector_store:
             self.vector_store.add_documents(chunks)
@@ -168,18 +203,23 @@ class RAGEngine:
             print("[Info] Created new Chroma index with uploaded document.")
         return True
 
-    def query_policies(self, user_query: str, top_k: int = 4) -> str:
+    def query_policies(self, user_query: str, top_k: int = 4, tenant_id: int = None) -> str:
         """Retrieves relevant chunks and returns them concatenated as context string."""
         if not self.vector_store:
             return "No policy context available."
         
-        relevant_chunks = search_relevant_chunks(user_query, self.vector_store, top_k=top_k)
+        relevant_chunks = search_relevant_chunks(
+            user_query,
+            self.vector_store,
+            top_k=top_k,
+            tenant_id=tenant_id,
+        )
         context_texts = []
         for i, doc in enumerate(relevant_chunks):
             source = doc.metadata.get('source', 'Unknown Source')
             source_file = os.path.basename(source)
             page = doc.metadata.get('page', 'N/A')
-            context_texts.append(f"--- Rule Snippet {i+1} (Source: {source_file}, Page: {page}) ---\n{doc.page_content}")
+            context_texts.append(f"### Rule Snippet {i+1}\n*Source: {source_file} (Page: {page})*\n\n> {doc.page_content.strip()}")
             
         return "\n\n".join(context_texts)
 
