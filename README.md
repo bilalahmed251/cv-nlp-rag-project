@@ -25,9 +25,9 @@ A photo or camera frame goes through a custom YOLOv8 model, a Chroma policy sear
 | | | |
 | :--- | :--- | :--- |
 | **Detect** | **Explain** | **Review** |
-| Hard hats and people on an uploaded image or a polled camera. Optional safe-zone polygons and face blur. | Retrieves the company's own PDF or TXT policy, then Gemini writes the compliance verdict. | Officers confirm a real violation or dismiss a false alarm. Logs never leave that tenant. |
+| Hard hats and people on an uploaded image or a polled camera. Optional safe-zone polygons and face blur. The result comes back with boxes drawn on the image. | Retrieves the company's own PDF or TXT policy, then Gemini writes the compliance verdict. | Weak detections go to a supervisor queue instead of being dropped. Officers confirm or dismiss. Logs never leave that tenant. |
 | **Sign in** | **Alert** | **Ask** |
-| JWT login and Argon2 passwords. One database, many companies. | Webhook or email when a violation is logged, plus a scheduled compliance report. | Ask a question against the detections and the policy text. |
+| JWT login and Argon2 passwords. One database, many companies. | Webhook or email for confident violations only, plus a scheduled compliance report. | Ask a question against the detections and the policy text. |
 
 The product UI is `frontend/`. `app.py` is the older Streamlit screen and still uses the same three engines.
 
@@ -122,12 +122,24 @@ Open [http://127.0.0.1:3000](http://127.0.0.1:3000) and sign in. The API only al
 
 The older screen is `streamlit run app.py` at [http://localhost:8501](http://localhost:8501). It does not use the dashboard login.
 
+## Confidence tiers
+
+A missed helmet is worse than a false alarm that a person can dismiss in a second, so image analysis keeps weak detections instead of discarding them.
+
+| Confidence | Status | What happens |
+| :--- | :--- | :--- |
+| above 0.50 | `VIOLATION` | Logged, alert sent, shown in red |
+| 0.25 to 0.50 | `REVIEW` (low confidence) | Logged to the review queue, no alert, shown in amber. The report says UNCERTAIN and asks a supervisor to check the snapshot |
+| below 0.25 | ignored | |
+
+The 0.25 and 0.50 cutoffs are starting values (`IMAGE_CONF_THRESHOLD`, `REVIEW_CONF_CUTOFF` in `cv_engine.py`). Tune them on your own site images with a precision-recall curve before relying on them. Video and stream polling still use the single threshold.
+
 ## Dashboard
 
 | Tab | Use it for |
 | :--- | :--- |
-| Analyze & Inspect | Upload an image, set a safe zone, blur faces, read the report |
-| Review Queue | Confirm or dismiss pending incidents |
+| Analyze & Inspect | Upload an image, set a safe zone, blur faces, see the annotated image and the report |
+| Review Queue | Confirm or dismiss pending incidents, including low-confidence ones |
 | Policy RAG | Upload a PDF or TXT manual and ask questions |
 | Automations | Alerts, compliance reports, camera streams |
 
@@ -148,10 +160,10 @@ Stream pause is `POST /api/automation/streams/{id}/toggle`. Remove a stream with
 
 ```bash
 pip install pytest
-pytest tests/test_api_and_isolation.py
+pytest tests
 ```
 
-Those tests skip the model load and the background workers, and they check that one company cannot read another's incidents.
+The tests use a fake YOLO model and skip the background workers. They check that one company cannot read another's incidents, that `/api/analyze` returns the annotated image, and that low-confidence detections are queued for review without sending an alert.
 
 ## Model
 
@@ -161,15 +173,22 @@ Trained in [`training/Project_Training.ipynb`](training/Project_Training.ipynb):
 | :---: | :---: | :---: | :---: |
 | 0.85 | 0.93 | 0.82 | 0.444 |
 
-`NoHelmet` recall on the small test set is about 0.58–0.73. At the default confidence, precision is about 0.96 and recall about 0.58. A threshold around 0.35–0.40 catches more missing helmets. A later pass can move to `yolov8s` or 100 epochs if recall needs to clear 0.85.
+`NoHelmet` recall on the small test set is about 0.58–0.73, so it is the weak spot. At the training-time confidence, precision is about 0.96 and recall about 0.58. The REVIEW tier above is the current answer: lower-confidence misses reach a human instead of vanishing. A later pass can move to `yolov8s`, 100 epochs, or more site-specific images if recall needs to clear 0.85.
 
 Training data is the Hard Hat Detection set (`hard-hat-detection-4iltu`) on [Roboflow Universe](https://universe.roboflow.com/melnikdm/hard-hat-detection-4iltu/dataset/10), by **melnikdm**, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+
+## Licensing note
+
+Ultralytics YOLOv8 is AGPL-3.0. Running this for your own use is fine. Selling it to clients as a closed product needs either an Ultralytics enterprise license or a different detector. Sort this out before a paid deployment.
 
 ## Roadmap
 
 - [x] Chroma for saved policy vectors
 - [x] Next.js console
 - [x] Tenant login and API tests
+- [x] Annotated image in the API response and dashboard
+- [x] REVIEW tier for low-confidence detections
+- [ ] Tune confidence cutoffs on real site images
 - [ ] Docker for the API and the dashboard
 - [ ] Move incidents and screenshots off the single SQLite file
 
