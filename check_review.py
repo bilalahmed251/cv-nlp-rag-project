@@ -3,9 +3,11 @@ import json, requests, sqlite3, os, sys
 
 BASE_URL = "http://localhost:8000"
 
+import getpass
+
 login_payload = {
-    "email":    "ba6503833@gmail.com",
-    "password": "Bilalahmed251!"          # <-- current admin password
+    "email": input("ba6503833@gmail.com").strip(),
+    "password": getpass.getpass("Bahmed103.")
 }
 login_resp = requests.post(f"{BASE_URL}/api/auth/login", json=login_payload)
 if login_resp.status_code != 200:

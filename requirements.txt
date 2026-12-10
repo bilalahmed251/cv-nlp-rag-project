@@ -1,4 +1,6 @@
-
+fastapi
+uvicorn
+PyJWT
 ultralytics
 opencv-python-headless
 pillow
@@ -10,5 +12,5 @@ langchain-community
 langchain-text-splitters
 python-dotenv
 sentence-transformers
-chromadb
+google-genai
 pypdf
