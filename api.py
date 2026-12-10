@@ -138,13 +138,19 @@ def shutdown_event():
 def read_root():
     return {"message": "Welcome to AI Visual Compliance Backend API! 🚀"}
 
+
 @app.get("/api/logs")
 def get_incident_logs(current_user: dict = Depends(auth.get_current_user)):
     """Returns incident logs belonging only to the authenticated user's tenant."""
     tenant_id = current_user["tenant_id"]
     df = database.get_recent_logs(tenant_id=tenant_id, limit=10)
+
+    # Convert NaN values to None for valid JSON
+    df = df.astype(object).where(df.notna(), None)
+
     logs_list = df.to_dict(orient="records")
     return {"status": "success", "total": len(logs_list), "data": logs_list}
+
 
 @app.post("/api/analyze")
 def analyze(background_tasks: BackgroundTasks,
