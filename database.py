@@ -287,6 +287,64 @@ def get_recent_logs(tenant_id: int, limit=20):
         return pd.DataFrame()
     finally:
         conn.close()
+
+
+def get_incident_details(tenant_id: int, incident_id: int):
+    """
+    Retrieve one incident belonging to a specific tenant.
+    Returns incident details as a dictionary, or None if not found.
+    """
+    conn = get_db_connection()
+    try:
+        row = conn.execute(
+            """
+            SELECT
+                id,
+                tenant_id,
+                worker_id,
+                violation_type,
+                started_at,
+                last_seen_at,
+                ended_at,
+                duration_seconds,
+                incident_state,
+                screenshot_path,
+                review_status,
+                reviewer_notes,
+                reviewed_at,
+                reviewed_by
+            FROM continuous_incidents_v2
+            WHERE id = ?
+              AND tenant_id = ?
+            """,
+            (incident_id, tenant_id)
+        ).fetchone()
+
+        if row is None:
+            return None
+
+        columns = [
+            "id",
+            "tenant_id",
+            "worker_id",
+            "violation_type",
+            "started_at",
+            "last_seen_at",
+            "ended_at",
+            "duration_seconds",
+            "incident_state",
+            "screenshot_path",
+            "review_status",
+            "reviewer_notes",
+            "reviewed_at",
+            "reviewed_by"
+        ]
+
+        return dict(zip(columns, row))
+
+    finally:
+        conn.close()
+
 def log_static_incident(tenant_id, worker_id, status, frame_rgb):
     """One-shot incident log for a specific tenant."""
     os.makedirs(VIOLATIONS_DIR, exist_ok=True)

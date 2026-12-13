@@ -77,6 +77,7 @@ class StubRAGEngine:
         return "\n\n".join(matching[:top_k])
 
 
+
 class StubNLPEngine:
     """Deterministic NLP stub avoiding external Gemini network calls during pytest."""
 
@@ -84,6 +85,11 @@ class StubNLPEngine:
 
     def analyze_compliance(self, user_query: str, detections: list, policy_context: str) -> str:
         return f"VERDICT: VIOLATION DETECTED | Query={user_query} | Context={policy_context}"
+
+    def run_safety_agent(self, user_query: str, tenant_id: int, tool_functions: dict) -> str:
+        policy_context = tool_functions["search_safety_policy"](user_query)
+        return f"Safety Agent Response | Query={user_query} | Context={policy_context}"
+
 
 
 @pytest.fixture()
@@ -330,8 +336,9 @@ def test_multitenant_policy_upload_isolation(isolated_env):
         headers=headers_b,
         json={"user_query": "Sector 9 rules?", "cv_detections": []},
     )
-    assert "ALPHA_EXCLUSIVE_RULE" in ask_a.json()["retrieved_context"]
-    assert "ALPHA_EXCLUSIVE_RULE" not in ask_b.json()["retrieved_context"]
+
+    assert "ALPHA_EXCLUSIVE_RULE" in ask_a.json()["report"]
+    assert "ALPHA_EXCLUSIVE_RULE" not in ask_b.json()["report"]
 
 
 def test_camera_stream_crud_and_video_monitor(isolated_env):
@@ -394,3 +401,33 @@ def test_camera_stream_crud_and_video_monitor(isolated_env):
         == 200
     )
     assert client.delete(f"/api/automation/streams/{stream_id}", headers=headers_a).status_code == 200
+
+
+def test_get_incident_details_tenant_isolation(isolated_env):
+    # Create an incident for Tenant 1
+    import numpy as np
+
+    incident_id = database.log_static_incident(
+        tenant_id=1,
+        worker_id="W_TEST",
+        status="VIOLATION: Helmet Missing",
+        frame_rgb=np.zeros((24, 24, 3), dtype=np.uint8)
+    )
+
+    # Tenant 1 can retrieve its own incident
+    incident_a = database.get_incident_details(1, incident_id)
+
+    assert incident_a is not None
+    assert incident_a["id"] == incident_id
+    assert incident_a["tenant_id"] == 1
+    assert incident_a["worker_id"] == "W_TEST"
+
+    # Tenant 2 cannot retrieve Tenant 1's incident
+    incident_b = database.get_incident_details(2, incident_id)
+
+    assert incident_b is None
+
+    # Invalid incident ID returns None
+    missing = database.get_incident_details(1, 999999)
+
+    assert missing is None

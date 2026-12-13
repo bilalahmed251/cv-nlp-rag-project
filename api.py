@@ -245,24 +245,110 @@ def review_incident(incident_id: int, req: ReviewRequest, current_user: dict = D
         raise HTTPException(404, f"Incident {incident_id} not found.")
     return {"status": "success", "incident_id": incident_id, "review_status": req.status}
 
+
+def search_safety_policy_tool(query: str, tenant_id: int) -> str:
+    """
+    Search safety policies for the authenticated tenant.
+    Global policies are also included by the RAG engine.
+    """
+    return rag_engine.query_policies(
+        user_query=query,
+        top_k=4,
+        tenant_id=tenant_id
+    )
+
+
+
+def get_pending_reviews_tool(tenant_id: int) -> list:
+    """
+    Return only necessary, tenant-scoped incident fields to the AI agent.
+    """
+    pending = database.get_pending_reviews(
+        tenant_id=tenant_id,
+        limit=50
+    )
+
+    allowed_fields = (
+        "id",
+        "worker_id",
+        "violation_type",
+        "started_at",
+        "last_seen_at",
+        "ended_at",
+        "duration_seconds",
+        "incident_state",
+        "review_status",
+    )
+
+    return [
+        {
+            field: incident.get(field)
+            for field in allowed_fields
+        }
+        for incident in pending
+    ]
+
+
+
+
+def get_incident_details_tool(tenant_id: int, incident_id: int):
+    incident = database.get_incident_details(
+        tenant_id=tenant_id,
+        incident_id=incident_id
+    )
+
+    if incident is None:
+        return {"error": "Incident not found."}
+
+    allowed_fields = (
+        "id",
+        "worker_id",
+        "violation_type",
+        "started_at",
+        "last_seen_at",
+        "ended_at",
+        "duration_seconds",
+        "incident_state",
+        "review_status",
+    )
+
+    return {
+        field: incident.get(field)
+        for field in allowed_fields
+    }
+
+
+
 @app.post("/api/ask-agent")
-def ask_agent(request: AgentRequest, current_user: dict = Depends(auth.get_current_user)):
-    """Generates a compliance report based on query, detections, and tenant-scoped RAG context."""
-    policy_context = rag_engine.query_policies(
-        request.user_query, top_k=4, tenant_id=current_user["tenant_id"]
+def ask_agent(
+    request: AgentRequest,
+    current_user: dict = Depends(auth.get_current_user)
+):
+    tenant_id = current_user["tenant_id"]
+
+    tool_functions = {
+        "get_incident_details": lambda incident_id: (
+            get_incident_details_tool(tenant_id, incident_id)
+        ),
+        "search_safety_policy": lambda query: (
+            search_safety_policy_tool(query, tenant_id)
+        ),
+        "get_pending_reviews": lambda: (
+            get_pending_reviews_tool(tenant_id)
+        )
+    }
+
+    report = nlp_engine.run_safety_agent(
+        user_query=request.user_query,
+        tenant_id=tenant_id,
+        tool_functions=tool_functions
     )
-    
-    report = nlp_engine.analyze_compliance(
-        request.user_query, 
-        request.cv_detections, 
-        policy_context
-    )
-    
+
     return {
         "status": "success",
-        "report": report,
-        "retrieved_context": policy_context
+        "report": report
     }
+
 
 
 # ---------- Automation Endpoints ----------
