@@ -8,7 +8,10 @@ interface MarkdownReportProps {
 
 function renderInline(text: string): React.ReactNode[] {
   const tokens: React.ReactNode[] = [];
-  const pattern = /(\*\*[^*]+\*\*|\*[^*]+\*|_[^_]+_|`[^`]+`)/g;
+  // The first alternative keeps snake_case names (e.g. construction_safety_policy.txt)
+  // as plain text so their underscores are not read as _italic_ markers.
+  const pattern =
+    /([A-Za-z0-9]+(?:_[A-Za-z0-9]+)+|\*\*[^*]+\*\*|\*[^*]+\*|_[^_]+_|`[^`]+`)/g;
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let key = 0;
@@ -42,6 +45,8 @@ function renderInline(text: string): React.ReactNode[] {
           {raw.slice(1, -1)}
         </code>
       );
+    } else {
+      tokens.push(raw);
     }
     lastIndex = match.index + raw.length;
   }

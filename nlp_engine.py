@@ -356,10 +356,14 @@ Analyze the following site situation based on camera detections.
 - If every helmet detection is compliant and the only issue
   is a missing hi-vis vest with no machinery or vehicle detected,
   the verdict must be UNCERTAIN.
+- Detections or workers marked "(low confidence)" or "REVIEW"
+  are unverified. If present, verdict must be UNCERTAIN
+  unless a confident helmet violation already makes it
+  VIOLATION DETECTED. Recommend supervisor snapshot review first.
+- Never describe an unverified detection as confirmed.
 - Use only risk levels explicitly stated in Section 2.1.
 - If the policy does not state a risk level, write
   "Not specified in policy".
-
 ### REQUIRED OUTPUT FORMAT:
 
 # 🚨 Safety Incident Report

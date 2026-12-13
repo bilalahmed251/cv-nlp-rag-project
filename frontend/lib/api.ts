@@ -96,6 +96,8 @@ export interface AnalyzeResponse {
   workers: WorkerStatus[];
   report: string;
   incident_ids: number[];
+  /** JPEG data URI of the image with detection boxes (and blurred faces if requested). */
+  annotated_image?: string | null;
 }
 
 export interface AlertSettings {
