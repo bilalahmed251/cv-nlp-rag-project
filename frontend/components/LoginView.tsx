@@ -1,4 +1,4 @@
-"use client";
+  "use client";
 
 import { FormEvent, useState } from "react";
 import { login } from "@/lib/api";
@@ -19,7 +19,7 @@ export default function LoginView({ onLoginSuccess }: LoginViewProps) {
     setLoading(true);
     try {
       await login(email, password);
-      onLoginSuccess();
+      onLoginSuccess(); 
     } catch (err) {
       setError(err instanceof Error ? err.message : "Login failed.");
     } finally {

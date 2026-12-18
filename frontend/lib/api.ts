@@ -1,3 +1,4 @@
+
 export const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL || "http://127.0.0.1:8000";
 
@@ -31,6 +32,7 @@ async function apiRequest<T>(
   requireAuth = true
 ): Promise<T> {
   const headers = new Headers(options.headers || {});
+
   if (requireAuth) {
     const token = getStoredToken();
     if (!token) {
@@ -50,6 +52,7 @@ async function apiRequest<T>(
   }
 
   const data = await response.json().catch(() => ({}));
+
   if (!response.ok) {
     const detail =
       typeof data?.detail === "string"
@@ -57,6 +60,7 @@ async function apiRequest<T>(
         : `Request failed (${response.status})`;
     throw new Error(detail);
   }
+
   return data as T;
 }
 
@@ -96,7 +100,6 @@ export interface AnalyzeResponse {
   workers: WorkerStatus[];
   report: string;
   incident_ids: number[];
-  /** JPEG data URI of the image with detection boxes (and blurred faces if requested). */
   annotated_image?: string | null;
 }
 
@@ -157,6 +160,7 @@ export async function login(email: string, password: string): Promise<string> {
     },
     false
   );
+
   setStoredToken(data.access_token);
   return data.access_token;
 }
@@ -167,7 +171,9 @@ export async function getRecentLogs(): Promise<IncidentRecord[]> {
 }
 
 export async function getPendingReviews(): Promise<IncidentRecord[]> {
-  const res = await apiRequest<{ data: IncidentRecord[] }>("/api/reviews/pending");
+  const res = await apiRequest<{ data: IncidentRecord[] }>(
+    "/api/reviews/pending"
+  );
   return res.data || [];
 }
 
@@ -192,10 +198,13 @@ export async function analyzeImage(
   const form = new FormData();
   form.append("file", file);
   form.append("user_query", userQuery);
+
   if (safeZoneJson.trim()) {
     form.append("safe_zone_json", safeZoneJson.trim());
   }
+
   form.append("blur_faces", String(blurFaces));
+
   return apiRequest<AnalyzeResponse>("/api/analyze", {
     method: "POST",
     body: form,
@@ -209,7 +218,10 @@ export async function askAgent(
   return apiRequest("/api/ask-agent", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ user_query: userQuery, cv_detections: cvDetections }),
+    body: JSON.stringify({
+      user_query: userQuery,
+      cv_detections: cvDetections,
+    }),
   });
 }
 
@@ -318,4 +330,44 @@ export async function deleteCameraStream(streamId: number): Promise<void> {
   await apiRequest(`/api/automation/streams/${streamId}`, {
     method: "DELETE",
   });
+}
+
+/**
+ * Fetch the latest processed camera frame with JWT authentication.
+ * Returns null when no frame is available yet.
+ */
+export async function getCameraStreamFrame(
+  streamId: number
+): Promise<Blob | null> {
+  const token = getStoredToken();
+
+  if (!token) {
+    throw new UnauthorizedError("Not authenticated.");
+  }
+
+  const response = await fetch(
+    `${API_BASE_URL}/api/automation/streams/${streamId}/frame`,
+    {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${token}`,
+      },
+      cache: "no-store",
+    }
+  );
+
+  if (response.status === 401) {
+    clearStoredToken();
+    throw new UnauthorizedError();
+  }
+
+  if (response.status === 404) {
+    return null;
+  }
+
+  if (!response.ok) {
+    throw new Error(`Failed to load camera frame (${response.status})`);
+  }
+
+  return response.blob();
 }
