@@ -133,7 +133,47 @@ app = FastAPI(
 class LoginRequest(BaseModel):
     email: str
     password: str
+class CreateFirstUserRequest(BaseModel):
+    email: str
+    password: str
 
+@app.post("/api/auth/register-first-user")
+def register_first_user(request: CreateFirstUserRequest):
+    email = request.email.strip().lower()
+
+    if not email or len(request.password) < 12:
+        raise HTTPException(
+            status_code=400,
+            detail="Valid email and password of at least 12 characters required."
+        )
+
+    conn = database.get_db_connection()
+    try:
+        existing = conn.execute(
+            "SELECT COUNT(*) FROM users"
+        ).fetchone()[0]
+
+        if existing > 0:
+            raise HTTPException(
+                status_code=403,
+                detail="First user has already been created."
+            )
+
+        password_hash = auth.hash_password(request.password)
+
+        conn.execute(
+            """
+            INSERT INTO users (tenant_id, email, password_hash, role)
+            VALUES (1, ?, ?, 'Safety Officer')
+            """,
+            (email, password_hash)
+        )
+        conn.commit()
+
+        return {"message": "First user created successfully."}
+
+    finally:
+        conn.close()
 
 @app.post("/api/auth/login")
 def login(request: LoginRequest):
