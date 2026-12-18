@@ -859,5 +859,3 @@ def _stream_row_to_dict(row) -> dict:
         "last_error": row[9] or "",
         "created_at": row[10],
     }
-
-
