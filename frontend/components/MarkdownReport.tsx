@@ -1,17 +1,17 @@
+
 "use client";
 
 import React from "react";
 
 interface MarkdownReportProps {
-  content: string;
+  content?: string | null;
 }
 
 function renderInline(text: string): React.ReactNode[] {
   const tokens: React.ReactNode[] = [];
-  // The first alternative keeps snake_case names (e.g. construction_safety_policy.txt)
-  // as plain text so their underscores are not read as _italic_ markers.
   const pattern =
     /([A-Za-z0-9]+(?:_[A-Za-z0-9]+)+|\*\*[^*]+\*\*|\*[^*]+\*|_[^_]+_|`[^`]+`)/g;
+
   let lastIndex = 0;
   let match: RegExpExecArray | null;
   let key = 0;
@@ -20,7 +20,9 @@ function renderInline(text: string): React.ReactNode[] {
     if (match.index > lastIndex) {
       tokens.push(text.slice(lastIndex, match.index));
     }
+
     const raw = match[0];
+
     if (raw.startsWith("**") && raw.endsWith("**")) {
       tokens.push(
         <strong key={key++} className="font-semibold text-white">
@@ -48,23 +50,28 @@ function renderInline(text: string): React.ReactNode[] {
     } else {
       tokens.push(raw);
     }
+
     lastIndex = match.index + raw.length;
   }
 
   if (lastIndex < text.length) {
     tokens.push(text.slice(lastIndex));
   }
+
   return tokens;
 }
 
 function isTableSeparator(line: string): boolean {
   const trimmed = line.trim();
+
   if (!trimmed.includes("|") || !trimmed.includes("-")) return false;
+
   const cells = trimmed
     .replace(/^\|/, "")
     .replace(/\|$/, "")
     .split("|")
     .map((c) => c.trim());
+
   return cells.length > 0 && cells.every((c) => /^:?-{2,}:?$/.test(c));
 }
 
@@ -77,7 +84,9 @@ function parseTableCells(line: string): string[] {
     .map((c) => c.trim());
 }
 
-function parseAlignments(separatorLine: string): ("left" | "center" | "right")[] {
+function parseAlignments(
+  separatorLine: string
+): ("left" | "center" | "right")[] {
   return parseTableCells(separatorLine).map((cell) => {
     if (cell.startsWith(":") && cell.endsWith(":")) return "center";
     if (cell.endsWith(":")) return "right";
@@ -85,8 +94,13 @@ function parseAlignments(separatorLine: string): ("left" | "center" | "right")[]
   });
 }
 
-export default function MarkdownReport({ content }: MarkdownReportProps) {
-  const lines = content.replace(/\r\n/g, "\n").split("\n");
+export default function MarkdownReport({
+  content,
+}: MarkdownReportProps) {
+  // Prevent crashes when API returns undefined, null, or a non-string value.
+  const safeContent = typeof content === "string" ? content : "";
+  const lines = safeContent.replace(/\r\n/g, "\n").split("\n");
+
   const blocks: React.ReactNode[] = [];
   let i = 0;
   let key = 0;
@@ -147,12 +161,16 @@ export default function MarkdownReport({ content }: MarkdownReportProps) {
     ) {
       const headers = parseTableCells(line);
       const alignments = parseAlignments(lines[i + 1]);
+
       i += 2;
+
       const rows: string[][] = [];
+
       while (i < lines.length && lines[i].trim().includes("|")) {
         rows.push(parseTableCells(lines[i]));
         i++;
       }
+
       blocks.push(
         <div
           key={key++}
@@ -177,6 +195,7 @@ export default function MarkdownReport({ content }: MarkdownReportProps) {
                 ))}
               </tr>
             </thead>
+
             <tbody className="divide-y divide-slate-800/70 text-slate-200">
               {rows.map((row, rIdx) => (
                 <tr key={rIdx}>
@@ -200,16 +219,19 @@ export default function MarkdownReport({ content }: MarkdownReportProps) {
           </table>
         </div>
       );
+
       continue;
     }
 
     // Blockquote
     if (trimmed.startsWith(">")) {
       const quoteLines: string[] = [];
+
       while (i < lines.length && lines[i].trim().startsWith(">")) {
         quoteLines.push(lines[i].trim().replace(/^>\s?/, ""));
         i++;
       }
+
       blocks.push(
         <blockquote
           key={key++}
@@ -218,16 +240,19 @@ export default function MarkdownReport({ content }: MarkdownReportProps) {
           {renderInline(quoteLines.join(" "))}
         </blockquote>
       );
+
       continue;
     }
 
     // Ordered list
     if (/^\d+\.\s+/.test(trimmed)) {
       const items: string[] = [];
+
       while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
         items.push(lines[i].trim().replace(/^\d+\.\s+/, ""));
         i++;
       }
+
       blocks.push(
         <ol
           key={key++}
@@ -238,16 +263,19 @@ export default function MarkdownReport({ content }: MarkdownReportProps) {
           ))}
         </ol>
       );
+
       continue;
     }
 
     // Unordered list
     if (/^[-*]\s+/.test(trimmed)) {
       const items: string[] = [];
+
       while (i < lines.length && /^[-*]\s+/.test(lines[i].trim())) {
         items.push(lines[i].trim().replace(/^[-*]\s+/, ""));
         i++;
       }
+
       blocks.push(
         <ul
           key={key++}
@@ -258,11 +286,13 @@ export default function MarkdownReport({ content }: MarkdownReportProps) {
           ))}
         </ul>
       );
+
       continue;
     }
 
     // Paragraph
     const paraLines: string[] = [];
+
     while (
       i < lines.length &&
       lines[i].trim() !== "" &&
@@ -274,6 +304,7 @@ export default function MarkdownReport({ content }: MarkdownReportProps) {
       paraLines.push(lines[i].trim());
       i++;
     }
+
     blocks.push(
       <p key={key++} className="my-1.5 text-sm leading-relaxed text-slate-200">
         {renderInline(paraLines.join(" "))}
