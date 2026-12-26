@@ -105,7 +105,7 @@ with col1:
                     temp_path = "temp_uploaded.jpg"
                     image.save(temp_path)
                     
-                    detections, annotated_img = cv_engine.analyze_image(temp_path, conf_threshold=conf_threshold)
+                    detections, _, annotated_img = cv_engine.analyze_image_local(temp_path, conf_threshold=conf_threshold)
                     if annotated_img is not None:
                         st.image(annotated_img, caption="AI Detected Vision", use_container_width=True)
                         
@@ -147,7 +147,12 @@ with col1:
                                 hide_index=True,
                             )
                             for w in workers:
-                                database.process_worker_status(w["worker_id"], w["status"], annotated_frame)
+                                database.process_worker_status(
+                                    tenant_id=1,
+                                    worker_id=w["worker_id"],
+                                    status=w["status"],
+                                    frame_rgb=annotated_frame
+                                )
                             
                             database.cleanup_ghosts()
                                 
@@ -185,7 +190,7 @@ with col2:
                     if not is_video:
                         temp_path = "temp_uploaded.jpg"
                         Image.open(uploaded_file).save(temp_path)
-                        detections, _ = cv_engine.analyze_image(temp_path, conf_threshold=conf_threshold)
+                        detections, _, _ = cv_engine.analyze_image_local(temp_path, conf_threshold=conf_threshold)
                     else:
                         temp_path = "temp_uploaded." + file_ext
                         with open(temp_path, "wb") as f:
@@ -214,7 +219,7 @@ st.caption("Auto-generated logs of safety violations detected during video/webca
 if st.button("🔄 Refresh Logs"):
     pass
 
-logs_df = database.get_recent_logs()
+logs_df = database.get_recent_logs(tenant_id=1)
 if not logs_df.empty:
     st.dataframe(
         logs_df[['id', 'worker_id', 'violation_type', 'started_at', 'ended_at', 'duration_seconds', 'incident_state']], 
