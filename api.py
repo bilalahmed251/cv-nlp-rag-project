@@ -559,16 +559,22 @@ def get_incident_details_tool(
     }
 
 
+
 @app.post("/api/ask-agent")
 def ask_agent(
     request: AgentRequest,
     current_user: dict = Depends(auth.get_current_user)
 ):
-
     tenant_id = current_user["tenant_id"]
 
-    tool_functions = {
+    # Retrieve policy context for the authenticated tenant.
+    retrieved_context = rag_engine.query_policies(
+        request.user_query,
+        top_k=4,
+        tenant_id=tenant_id
+    )
 
+    tool_functions = {
         "get_incident_details": lambda incident_id: (
             get_incident_details_tool(
                 tenant_id,
@@ -591,12 +597,14 @@ def ask_agent(
     report = nlp_engine.run_safety_agent(
         user_query=request.user_query,
         tenant_id=tenant_id,
-        tool_functions=tool_functions
+        tool_functions=tool_functions,
+        policy_context=retrieved_context
     )
 
     return {
         "status": "success",
-        "report": report
+        "report": report,
+        "retrieved_context": retrieved_context
     }
 
 

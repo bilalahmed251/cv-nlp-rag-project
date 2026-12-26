@@ -140,12 +140,12 @@ class NLPEngine:
     # GEMINI FUNCTION-CALLING SAFETY AGENT
     # --------------------------------------------------
 
-    
     def run_safety_agent(
         self,
         user_query: str,
         tenant_id: int,
-        tool_functions: dict
+        tool_functions: dict,
+        policy_context: str = ""
     ) -> str:
         """Run Gemini with controlled, multi-round HSE tool calling."""
 
@@ -202,8 +202,14 @@ class NLPEngine:
             tools=tools,
             system_instruction=(
                 "You are an HSE Safety Assistant. "
-                "Use tools when incident or policy data is needed. "
-                "Never invent incident details or policy rules. "
+                "Use the provided retrieved policy context "
+                "when answering safety policy questions. "
+                "Use tools when additional incident or policy "
+                "data is needed. "
+                "Never invent incident details, policy rules, "
+                "penalties, or fines. "
+                "If the retrieved policy context does not "
+                "contain the answer, clearly say so. "
                 "A human HSE Manager makes final incident decisions. "
                 "Never approve, dismiss, or modify incidents. "
                 "Never request or expose another tenant's information."
@@ -215,12 +221,41 @@ class NLPEngine:
             "gemini-2.5-flash"
         )
 
-        # Initialize conversation
+        # Include retrieved policy evidence in the initial prompt.
+        safe_policy_context = (
+            policy_context.strip()
+            if isinstance(policy_context, str)
+            else ""
+        )
+
+        if not safe_policy_context:
+            safe_policy_context = (
+                "No relevant policy documents were retrieved. "
+                "Do not invent policy information."
+            )
+
+        agent_prompt = f"""
+USER QUESTION:
+{user_query}
+
+RETRIEVED SAFETY POLICY CONTEXT:
+{safe_policy_context}
+
+INSTRUCTIONS:
+1. Answer the user's question using the retrieved policy context.
+2. Do not invent policy rules, penalties, fines, or section numbers.
+3. If the policy context does not contain the answer,
+   explicitly say that the current retrieved policies do not specify it.
+4. If additional incident information is needed, use the available tools.
+5. Never make final incident approval or dismissal decisions.
+"""
+
+        # Initialize conversation with policy evidence.
         contents = [
             types.Content(
                 role="user",
                 parts=[
-                    types.Part.from_text(text=user_query)
+                    types.Part.from_text(text=agent_prompt)
                 ]
             )
         ]
@@ -245,7 +280,7 @@ class NLPEngine:
                 ):
                     return "Gemini returned an incomplete tool response."
 
-                # Append Gemini's function-call message
+                # Append Gemini's function-call message.
                 contents.append(
                     response.candidates[0].content
                 )
@@ -283,7 +318,7 @@ class NLPEngine:
                         )
                     )
 
-                # Send function results back to Gemini
+                # Send function results back to Gemini.
                 contents.append(
                     types.Content(
                         role="user",
@@ -305,7 +340,6 @@ class NLPEngine:
         except Exception as e:
             print(f"[Error] Safety agent failed: {e}")
             return "Safety agent temporarily unavailable."
-
 
     # --------------------------------------------------
     # EXISTING COMPLIANCE ANALYSIS

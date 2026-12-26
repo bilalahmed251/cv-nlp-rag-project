@@ -83,6 +83,11 @@ def init_db():
         c.execute("ALTER TABLE continuous_incidents_v2 ADD COLUMN reviewed_at DATETIME")
     if 'reviewed_by' not in existing_cols:
         c.execute("ALTER TABLE continuous_incidents_v2 ADD COLUMN reviewed_by INTEGER REFERENCES users(id)")
+    if 'camera_stream_id' not in existing_cols:
+        c.execute(
+        "ALTER TABLE continuous_incidents_v2 "
+        "ADD COLUMN camera_stream_id INTEGER"
+    )
 
     # Automation tables
     c.execute('''
@@ -140,97 +145,199 @@ def init_db():
     conn.commit()
     conn.close()
 
-def process_worker_status(tenant_id: int, worker_id, status, frame_rgb):
+
+def process_worker_status(
+    tenant_id: int,
+    worker_id,
+    status,
+    frame_rgb,
+    camera_stream_id=None
+):
     """
-    Tracks worker safety violations separately for each tenant.
+    Track incidents separately by tenant, camera stream and worker.
+    REVIEW/UNKNOWN statuses do not close an existing violation.
     """
+
     current_time = time.time()
-    is_violation = "VIOLATION" in status
-    
-    # Tenant-aware incident identity prevents cross-tenant collisions.
-    incident_key = f"{tenant_id}_{worker_id}_{status}"
-    
-    if is_violation:
-        if incident_key not in active_incidents:
-            # New violation detected.
+    is_violation = str(status).startswith("VIOLATION")
+    is_compliant = str(status).startswith("COMPLIANT")
+
+    incident_key = (
+        f"{tenant_id}_{camera_stream_id}_{worker_id}_{status}"
+    )
+
+    conn = get_db_connection()
+
+    try:
+        if is_violation:
+            row = conn.execute(
+                """
+                SELECT id, started_at, last_seen_at
+                FROM continuous_incidents_v2
+                WHERE tenant_id = ?
+                  AND camera_stream_id IS ?
+                  AND worker_id = ?
+                  AND violation_type = ?
+                  AND incident_state = 'OPEN'
+                ORDER BY id DESC
+                LIMIT 1
+                """,
+                (
+                    tenant_id,
+                    camera_stream_id,
+                    worker_id,
+                    status
+                )
+            ).fetchone()
+
+            if row:
+                db_id, started_at, last_seen_at = row
+
+                now_str = datetime.now().strftime(
+                    "%Y-%m-%d %H:%M:%S"
+                )
+
+                conn.execute(
+                    """
+                    UPDATE continuous_incidents_v2
+                    SET last_seen_at = ?
+                    WHERE id = ?
+                      AND tenant_id = ?
+                    """,
+                    (now_str, db_id, tenant_id)
+                )
+                conn.commit()
+
+                try:
+                    start_epoch = datetime.strptime(
+                        started_at,
+                        "%Y-%m-%d %H:%M:%S"
+                    ).timestamp()
+                except (ValueError, TypeError):
+                    start_epoch = current_time
+
+                active_incidents[incident_key] = {
+                    "db_id": db_id,
+                    "tenant_id": tenant_id,
+                    "camera_stream_id": camera_stream_id,
+                    "start_epoch": start_epoch,
+                    "last_seen_epoch": current_time,
+                    "worker_id": worker_id
+                }
+
+                return None
+
             os.makedirs(VIOLATIONS_DIR, exist_ok=True)
-            timestamp_str = datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-            filename = (
-                f"tenant_{tenant_id}_worker_{worker_id}_{timestamp_str}.jpg"
+
+            timestamp_str = datetime.now().strftime(
+                "%Y%m%d_%H%M%S_%f"
             )
-            filepath = os.path.join(VIOLATIONS_DIR, filename)
+
+            filename = (
+                f"tenant_{tenant_id}_"
+                f"camera_{camera_stream_id}_"
+                f"worker_{worker_id}_{timestamp_str}.jpg"
+            )
+
+            filepath = os.path.join(
+                VIOLATIONS_DIR,
+                filename
+            )
+
             frame_bgr = cv2.cvtColor(
                 frame_rgb,
                 cv2.COLOR_RGB2BGR
             )
+
             cv2.imwrite(filepath, frame_bgr)
-            started_at_str = datetime.now().strftime(
+
+            now_str = datetime.now().strftime(
                 "%Y-%m-%d %H:%M:%S"
             )
-            
-            conn = get_db_connection()
-            try:
-                cur = conn.execute(
-                    """
-                    INSERT INTO continuous_incidents_v2 (
-                        tenant_id,
-                        worker_id,
-                        violation_type,
-                        started_at,
-                        last_seen_at,
-                        incident_state,
-                        screenshot_path
-                    ) VALUES (?, ?, ?, ?, ?, 'OPEN', ?)
-                    """,
-                    (tenant_id, worker_id, status, started_at_str, started_at_str, filepath)
+
+            cur = conn.execute(
+                """
+                INSERT INTO continuous_incidents_v2 (
+                    tenant_id,
+                    worker_id,
+                    violation_type,
+                    started_at,
+                    last_seen_at,
+                    incident_state,
+                    screenshot_path,
+                    camera_stream_id
                 )
-                db_id = cur.lastrowid
-                conn.commit()
-            finally:
-                conn.close()
-            
-            # Memory mein yaad rakhein
+                VALUES (?, ?, ?, ?, ?, 'OPEN', ?, ?)
+                """,
+                (
+                    tenant_id,
+                    worker_id,
+                    status,
+                    now_str,
+                    now_str,
+                    filepath,
+                    camera_stream_id
+                )
+            )
+
+            db_id = cur.lastrowid
+            conn.commit()
+
             active_incidents[incident_key] = {
                 "db_id": db_id,
                 "tenant_id": tenant_id,
+                "camera_stream_id": camera_stream_id,
                 "start_epoch": current_time,
                 "last_seen_epoch": current_time,
                 "worker_id": worker_id
             }
+
             print(f"[OPEN] Incident {incident_key} started.")
             return db_id
-        else:
-            # Violation continues
-            active_incidents[incident_key]["last_seen_epoch"] = current_time
-            return None
-            
-    else:
-        # Worker is COMPLIANT. Close any open violations for this worker in this tenant.
-        keys_to_close = [
-            k for k in active_incidents.keys()
-            if active_incidents[k]["worker_id"] == worker_id
-            and active_incidents[k]["tenant_id"] == tenant_id
-        ]
-        for k in keys_to_close:
-            close_incident(k)
+
+        if is_compliant:
+            keys_to_close = [
+                key
+                for key, incident in active_incidents.items()
+                if incident["tenant_id"] == tenant_id
+                and incident["camera_stream_id"] == camera_stream_id
+                and incident["worker_id"] == worker_id
+            ]
+
+            for key in keys_to_close:
+                close_incident(key)
+
+        # REVIEW / UNKNOWN do not close an existing incident.
+        return None
+
+    finally:
+        conn.close()
+
 
 def close_incident(incident_key):
-    """Closes an active incident for its recorded tenant only."""
+    """Close one active incident using its database ID."""
+
     incident = active_incidents.get(incident_key)
+
     if not incident:
         return
-        
+
     db_id = incident["db_id"]
     tenant_id = incident["tenant_id"]
-    
-    # Calculate accurate duration using last_seen, not current time.
+
     last_seen = incident["last_seen_epoch"]
-    duration = int(last_seen - incident["start_epoch"])
-    ended_at_str = datetime.fromtimestamp(last_seen).strftime(
-        "%Y-%m-%d %H:%M:%S"
+
+    duration = max(
+        0,
+        int(last_seen - incident["start_epoch"])
     )
-    
+
+    ended_at_str = datetime.fromtimestamp(
+        last_seen
+    ).strftime("%Y-%m-%d %H:%M:%S")
+
     conn = get_db_connection()
+
     try:
         cur = conn.execute(
             """
@@ -242,6 +349,7 @@ def close_incident(incident_key):
                 incident_state = 'CLOSED'
             WHERE id = ?
               AND tenant_id = ?
+              AND incident_state = 'OPEN'
             """,
             (
                 ended_at_str,
@@ -251,14 +359,58 @@ def close_incident(incident_key):
                 tenant_id
             )
         )
+
         conn.commit()
+
         if cur.rowcount > 0:
-            active_incidents.pop(incident_key, None)
-            print(f"[CLOSED] Incident {incident_key} closed. Duration: {duration}s")
+            print(
+                f"[CLOSED] Incident {incident_key} "
+                f"closed. Duration: {duration}s"
+            )
+
+        active_incidents.pop(incident_key, None)
+
     finally:
         conn.close()
 
-def cleanup_ghosts():
+
+def cleanup_ghosts(
+    tenant_id=None,
+    camera_stream_id=None
+):
+    """
+    Close incidents that have not been detected within
+    the configured grace period.
+    """
+
+    current_time = time.time()
+
+    keys_to_close = []
+
+    for incident_key, incident in list(active_incidents.items()):
+
+        if tenant_id is not None:
+            if incident["tenant_id"] != tenant_id:
+                continue
+
+        if camera_stream_id is not None:
+            if incident["camera_stream_id"] != camera_stream_id:
+                continue
+
+        elapsed = (
+            current_time - incident["last_seen_epoch"]
+        )
+
+        if elapsed > GRACE_PERIOD_SECONDS:
+            keys_to_close.append(incident_key)
+
+    for incident_key in keys_to_close:
+        print(
+            f"[GHOST] Incident {incident_key} "
+            f"exceeded grace period. Closing."
+        )
+        close_incident(incident_key)
+
     """Requirement: Close the incident only when violation has remained undetected for configurable grace period."""
     current_time = time.time()
     for incident_key in list(active_incidents.keys()):

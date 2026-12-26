@@ -42,6 +42,7 @@ def process_video_source(
     max_frames=None,
     stop_event=None,
     stream_name="stream",
+    stream_id=None,
     on_frame=None,
 ):
     """Process a camera or video source."""
@@ -88,6 +89,10 @@ def process_video_source(
             )
 
             processed_frames += 1
+            print(
+                f"[{stream_name}] Frame {frames_read}: "
+                f"Workers detected = {len(workers or [])}"
+            )
 
             if on_frame is not None and annotated_frame is not None:
                 try:
@@ -109,13 +114,22 @@ def process_video_source(
                 try:
                     worker_id = worker.get("worker_id")
                     worker_status = worker.get("status", "")
+                    print(
+                        f"[{stream_name}] Worker ID: {worker_id} | "
+                        f"Status: {worker_status}"
+                    )
 
                     incident_id = database.process_worker_status(
-                        tenant_id=tenant_id,
-                        worker_id=worker_id,
-                        status=worker_status,
-                        frame_rgb=frame_rgb,
-                    )
+                            tenant_id=tenant_id,
+                            worker_id=worker_id,
+                            status=worker_status,
+                            frame_rgb=frame_rgb,
+                            camera_stream_id=stream_id,
+                        )
+                    print(
+                            f"[{stream_name}] Database result: "
+                            f"incident_id={incident_id}"
+                            )
 
                     # Send alerts only for newly returned violations.
                     if (
@@ -279,6 +293,7 @@ class StreamMonitorManager:
                     ),
                     stop_event=self.stop_event,
                     stream_name=stream.get("name", "stream"),
+                    stream_id=stream_id,
                     on_frame=save_frame,
                 )
 

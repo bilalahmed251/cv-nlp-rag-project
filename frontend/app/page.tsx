@@ -1,7 +1,13 @@
 
 "use client";
 
-import { useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
 
 import AnalyzePanel from "@/components/AnalyzePanel";
 import AssistantPanel from "@/components/AssistantPanel";
@@ -18,9 +24,11 @@ import {
   getPendingReviews,
   getRecentLogs,
   getStoredToken,
+  getCameraStreams,
+  getCameraStreamFrame,
 } from "@/lib/api";
 
-import type { IncidentRecord } from "@/lib/api";
+import type { IncidentRecord, CameraStream } from "@/lib/api";
 
 const AUTH_EVENT = "cv-rag-auth-change";
 
@@ -392,6 +400,7 @@ export default function Home() {
               isLoading={isLoading}
               apiError={apiError}
               onRefresh={refreshOperationalData}
+              onUnauthorized={handleLogout}
             />
           )}
 
@@ -444,22 +453,222 @@ function Placeholder({
   );
 }
 
+
 function MonitoringPanel({
   incidents,
   pendingReviews,
   isLoading,
   apiError,
   onRefresh,
+  onUnauthorized,
 }: {
   incidents: IncidentRecord[];
   pendingReviews: IncidentRecord[];
   isLoading: boolean;
   apiError: string | null;
   onRefresh: () => void;
+  onUnauthorized: () => void;
 }) {
+  type FramePreview = {
+    url: string | null;
+    status: "loading" | "waiting" | "available" | "error" | "paused";
+    error?: string;
+    updatedAt?: string;
+  };
+
+  const [streams, setStreams] = useState<CameraStream[]>([]);
+  const [streamError, setStreamError] = useState<string | null>(null);
+
+  const [framePreviews, setFramePreviews] = useState<
+    Record<number, FramePreview>
+  >({});
+
+  const frameUrlsRef = useRef<Record<number, string>>({});
+
   const confirmed = incidents.filter(
     (item) => item.review_status === "CONFIRMED_VIOLATION"
   ).length;
+
+  // Load camera streams when MonitoringPanel mounts.
+  useEffect(() => {
+    let cancelled = false;
+
+    async function fetchStreams() {
+      try {
+        const data = await getCameraStreams();
+
+        if (!cancelled) {
+          setStreams(data);
+          setStreamError(null);
+        }
+      } catch (err) {
+        if (cancelled) return;
+
+        if (err instanceof Error && err.name === "UnauthorizedError") {
+          onUnauthorized();
+        } else {
+          setStreamError(
+            err instanceof Error
+              ? err.message
+              : "Unable to load camera streams."
+          );
+        }
+      }
+    }
+
+    void fetchStreams();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [onUnauthorized]);
+
+  // Automatically fetch the latest processed frame every 5 seconds.
+  useEffect(() => {
+    let cancelled = false;
+    let polling = false;
+
+    const activeStreams = streams.filter((stream) => stream.enabled);
+
+    // Release URLs belonging to paused streams.
+    streams
+      .filter((stream) => !stream.enabled)
+      .forEach((stream) => {
+        const oldUrl = frameUrlsRef.current[stream.id];
+
+        if (oldUrl) {
+          URL.revokeObjectURL(oldUrl);
+          delete frameUrlsRef.current[stream.id];
+        }
+      });
+
+    async function refreshFrames() {
+      if (polling || cancelled) return;
+
+      polling = true;
+
+      try {
+        await Promise.all(
+          activeStreams.map(async (stream) => {
+            try {
+              const blob = await getCameraStreamFrame(stream.id);
+
+              if (cancelled) return;
+
+              if (!blob) {
+                const oldUrl = frameUrlsRef.current[stream.id];
+
+                if (oldUrl) {
+                  URL.revokeObjectURL(oldUrl);
+                  delete frameUrlsRef.current[stream.id];
+                }
+
+                setFramePreviews((previous) => ({
+                  ...previous,
+                  [stream.id]: {
+                    url: null,
+                    status: "waiting",
+                  },
+                }));
+
+                return;
+              }
+
+              const newUrl = URL.createObjectURL(blob);
+              const oldUrl = frameUrlsRef.current[stream.id];
+
+              if (oldUrl) {
+                URL.revokeObjectURL(oldUrl);
+              }
+
+              frameUrlsRef.current[stream.id] = newUrl;
+
+              setFramePreviews((previous) => ({
+                ...previous,
+                [stream.id]: {
+                  url: newUrl,
+                  status: "available",
+                  updatedAt: new Date().toLocaleTimeString(),
+                },
+              }));
+            } catch (err) {
+              if (cancelled) return;
+
+              if (
+                err instanceof Error &&
+                err.name === "UnauthorizedError"
+              ) {
+                onUnauthorized();
+                return;
+              }
+
+              setFramePreviews((previous) => ({
+                ...previous,
+                [stream.id]: {
+                  url: previous[stream.id]?.url || null,
+                  status: "error",
+                  error:
+                    err instanceof Error
+                      ? err.message
+                      : "Could not load camera frame.",
+                },
+              }));
+            }
+          })
+        );
+      } finally {
+        polling = false;
+      }
+    }
+
+    if (activeStreams.length > 0) {
+      void refreshFrames();
+
+      const interval = window.setInterval(refreshFrames, 5000);
+
+      return () => {
+        cancelled = true;
+        window.clearInterval(interval);
+
+        Object.values(frameUrlsRef.current).forEach((url) => {
+          URL.revokeObjectURL(url);
+        });
+
+        frameUrlsRef.current = {};
+      };
+    }
+
+    return () => {
+      cancelled = true;
+
+      Object.values(frameUrlsRef.current).forEach((url) => {
+        URL.revokeObjectURL(url);
+      });
+
+      frameUrlsRef.current = {};
+    };
+  }, [streams, onUnauthorized]);
+
+  // Refresh dashboard and camera streams manually.
+  async function handleRefresh() {
+    await onRefresh();
+
+    try {
+      const data = await getCameraStreams();
+      setStreams(data);
+      setStreamError(null);
+    } catch (err) {
+      if (err instanceof Error && err.name === "UnauthorizedError") {
+        onUnauthorized();
+      } else {
+        setStreamError(
+          err instanceof Error
+            ? err.message
+            : "Unable to load camera streams."
+        );
+      }
+    }
+  }
 
   return (
     <div className="space-y-6">
@@ -468,13 +677,14 @@ function MonitoringPanel({
           <h2 className="text-lg font-semibold text-white">
             Safety Monitoring Center
           </h2>
+
           <p className="mt-1 text-sm text-slate-400">
-            Incident activity and workplace compliance records.
+            Live camera previews and workplace compliance records.
           </p>
         </div>
 
         <button
-          onClick={onRefresh}
+          onClick={handleRefresh}
           disabled={isLoading}
           className="rounded-lg bg-cyan-500 px-4 py-2.5 text-sm font-medium text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
         >
@@ -488,6 +698,13 @@ function MonitoringPanel({
         </div>
       )}
 
+      {streamError && (
+        <div className="rounded-lg border border-rose-800 bg-rose-950/30 p-4 text-sm text-rose-300">
+          Camera streams unavailable: {streamError}
+        </div>
+      )}
+
+      {/* Incident Statistics */}
       <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         <StatCard
           title="Total Incidents"
@@ -511,20 +728,120 @@ function MonitoringPanel({
         />
       </div>
 
-      <div className="rounded-xl border border-slate-800 bg-[#111c2e]">
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800 p-5">
-          <div>
-            <h3 className="font-semibold text-white">
-              Monitoring Activity
-            </h3>
-            <p className="mt-1 text-xs text-slate-400">
-              Latest incident records from your backend.
-            </p>
-          </div>
+      {/* Live Camera Monitoring */}
+      <div className="rounded-xl border border-slate-800 bg-[#111c2e] p-5">
+        <div className="mb-4">
+          <h3 className="font-semibold text-white">
+            Live Camera Monitoring ({streams.length})
+          </h3>
 
-          <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-3 py-1 text-xs text-emerald-400">
-            API Records
-          </span>
+          <p className="mt-1 text-xs text-slate-400">
+            Latest processed frames. Auto-refresh every 5 seconds.
+          </p>
+        </div>
+
+        {streams.length === 0 ? (
+          <p className="py-6 text-center text-sm text-slate-400">
+            No camera streams registered. Register a stream in Automations.
+          </p>
+        ) : (
+          <div className="grid gap-5 lg:grid-cols-2">
+            {streams.map((stream) => {
+              const preview: FramePreview = !stream.enabled
+                ? {
+                    url: null,
+                    status: "paused",
+                  }
+                : framePreviews[stream.id] || {
+                    url: null,
+                    status: "loading",
+                  };
+
+              return (
+                <div
+                  key={stream.id}
+                  className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950"
+                >
+                  <div className="flex items-center justify-between p-4">
+                    <span className="font-medium text-white">
+                      {stream.name}
+                    </span>
+
+                    <span
+                      className={`rounded-full px-2 py-1 text-xs ${
+                        stream.enabled
+                          ? "bg-emerald-500/15 text-emerald-300"
+                          : "bg-slate-800 text-slate-400"
+                      }`}
+                    >
+                      {stream.enabled ? "ACTIVE" : "PAUSED"}
+                    </span>
+                  </div>
+
+                  <div className="flex min-h-48 items-center justify-center border-t border-slate-800 bg-black">
+                    {preview.url && stream.enabled ? (
+                      <img
+                        src={preview.url}
+                        alt={`Latest frame from ${stream.name}`}
+                        className="max-h-[360px] w-full object-contain"
+                      />
+                    ) : (
+                      <div className="p-6 text-center">
+                        {preview.status === "error" ? (
+                          <>
+                            <p className="text-sm text-rose-400">
+                              Frame error
+                            </p>
+
+                            <p className="mt-1 text-xs text-slate-500">
+                              {preview.error}
+                            </p>
+                          </>
+                        ) : preview.status === "paused" ? (
+                          <p className="text-sm text-slate-400">
+                            Stream paused.
+                          </p>
+                        ) : (
+                          <p className="text-sm text-amber-400">
+                            Waiting for camera worker frame...
+                          </p>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex justify-between border-t border-slate-800 px-4 py-3 text-xs text-slate-500">
+                    <span>
+                      {preview.updatedAt
+                        ? `Updated: ${preview.updatedAt}`
+                        : "No frame received yet"}
+                    </span>
+
+                    <span>5-second refresh</span>
+                  </div>
+
+                  {stream.last_error && (
+                    <p className="px-4 pb-3 text-xs text-rose-400">
+                      Worker error: {stream.last_error}
+                    </p>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      {/* Incident Activity */}
+      <div className="rounded-xl border border-slate-800 bg-[#111c2e]">
+        <div className="border-b border-slate-800 p-5">
+          <h3 className="font-semibold text-white">
+            Monitoring Activity
+          </h3>
+
+          <p className="mt-1 text-xs text-slate-400">
+            Latest incident records from your backend.
+          </p>
         </div>
 
         {isLoading ? (
@@ -532,14 +849,9 @@ function MonitoringPanel({
             Loading monitoring records...
           </p>
         ) : incidents.length === 0 ? (
-          <div className="p-10 text-center">
-            <p className="font-medium text-white">
-              No incident records found
-            </p>
-            <p className="mt-2 text-sm text-slate-400">
-              Records will appear here when available from the backend.
-            </p>
-          </div>
+          <p className="p-6 text-center text-sm text-slate-400">
+            No incident records found.
+          </p>
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-sm">
@@ -592,9 +904,11 @@ function MonitoringPanel({
         <p className="text-sm font-medium text-cyan-300">
           Monitoring Information
         </p>
+
         <p className="mt-1 text-xs leading-6 text-slate-400">
-          This dashboard displays incident records received from the backend.
-          Live camera streaming is not connected yet.
+          Camera previews are fetched from registered backend streams.
+          Incident records are displayed separately from camera frames.
+          Human review remains available in the Review Queue.
         </p>
       </div>
     </div>
